@@ -18,7 +18,7 @@ namespace PNG2CUR
 
         private PictureBox previewBox;
         private NumericUpDown hotXNum, hotYNum;
-        private Button selectBtn, convertBtn, batchConvertBtn, previousImageBtn, nextImageBtn, settingsBtn;
+        private Button selectBtn, convertBtn, previousImageBtn, nextImageBtn, settingsBtn;
         private readonly ContextMenuStrip settingsMenu;
         private readonly ToolStripMenuItem themeMenuItem;
         private Label lblHotTitle, lblHot, lblHotY;
@@ -30,7 +30,7 @@ namespace PNG2CUR
 
         public Form1()
         {
-            Text = "PNG to CUR Converter - v1.2.2";
+            Text = "PNG to CUR Converter - v1.3";
             BackgroundImage = LoadControlImage("bg.png");
             BackgroundImageLayout = ImageLayout.Stretch;
             ClientSize = new Size(350, 300);
@@ -50,9 +50,9 @@ namespace PNG2CUR
 
             selectBtn = new Button
             {
-                Text = "Select PNG image",
+                Text = "Select PNG image(s)",
                 Location = new Point(12, 12),
-                Width = 100,
+                Width = 120,
                 BackgroundImage = LoadControlImage("selectBtn.png"),
                 BackgroundImageLayout = ImageLayout.Stretch,
                 FlatStyle = FlatStyle.Flat,
@@ -122,20 +122,6 @@ namespace PNG2CUR
             convertBtn.Click += ConvertClick;
             convertBtn.Enabled = false;
 
-            batchConvertBtn = new Button
-            {
-                Text = "Multi convert",
-                Location = new Point(selectBtn.Right + 12, 12),
-                Width = 110,
-                BackgroundImage = LoadControlImage("multiConvert.png"),
-                BackgroundImageLayout = ImageLayout.Stretch,
-                FlatStyle = FlatStyle.Flat,
-                UseVisualStyleBackColor = false,
-                ForeColor = Color.Black
-            };
-            batchConvertBtn.FlatAppearance.BorderSize = 0;
-            batchConvertBtn.Click += SelectImagesForPreview;
-
             settingsBtn = new Button
             {
                 Text = "⚙",
@@ -155,7 +141,7 @@ namespace PNG2CUR
 
             convertBtn.Location = new Point(previewBox.Left, previewBox.Bottom + 12);
 
-            Controls.AddRange(new Control[] { selectBtn, batchConvertBtn, settingsBtn, previewBox, previousImageBtn, nextImageBtn,
+            Controls.AddRange(new Control[] { selectBtn, settingsBtn, previewBox, previousImageBtn, nextImageBtn,
                 lblHotTitle, lblHot, hotXNum, lblHotY, hotYNum, convertBtn });
             UpdateNavigationButtons();
             UpdateThemeColors();
@@ -253,7 +239,6 @@ namespace PNG2CUR
             isDarkMode = enabled;
             SetThemedImage(this, "bg.png");
             SetThemedImage(selectBtn, "selectBtn.png");
-            SetThemedImage(batchConvertBtn, "multiConvert.png");
             SetThemedImage(previewBox, "previewBox.png");
             SetThemedImage(convertBtn, "convertToCURfile.png");
             themeMenuItem.Text = isDarkMode ? "Light Mode" : "Dark Mode";
@@ -295,7 +280,6 @@ namespace PNG2CUR
             lblHot.ForeColor = inputForeColor;
             lblHotY.ForeColor = inputForeColor;
             selectBtn.ForeColor = inputForeColor;
-            batchConvertBtn.ForeColor = inputForeColor;
             previewBox.BackColor = isDarkMode ? Color.FromArgb(32, 32, 32) : Color.White;
             previewBox.Invalidate();
             settingsBtn.BackColor = buttonBackColor;
@@ -360,10 +344,15 @@ namespace PNG2CUR
 
         private void SelectPng(object? sender, EventArgs e)
         {
-            using var ofd = new OpenFileDialog { Filter = "PNG Image|*.png" };
+            using var ofd = new OpenFileDialog
+            {
+                Filter = "PNG Image|*.png",
+                Multiselect = true,
+                Title = "Select one or more PNG images"
+            };
             if (ofd.ShowDialog(this) != DialogResult.OK) return;
 
-            previewPaths = new[] { ofd.FileName };
+            previewPaths = ofd.FileNames;
             previewIndex = 0;
             ShowSelectedImage();
         }
@@ -371,6 +360,11 @@ namespace PNG2CUR
         private void ConvertClick(object? sender, EventArgs e)
         {
             if (string.IsNullOrEmpty(pngPath)) return;
+            if (previewPaths.Length > 1)
+            {
+                ConvertMultipleImages();
+                return;
+            }
 
             int imageWidth = previewBox.Image?.Width ?? 0;
             int imageHeight = previewBox.Image?.Height ?? 0;
@@ -401,6 +395,94 @@ namespace PNG2CUR
             {
                 MessageBox.Show("Failed to convert: " + ex.Message, "[Error]");
             }
+        }
+
+        private void ConvertMultipleImages()
+        {
+            using var folderDialog = new FolderBrowserDialog
+            {
+                Description = "Select the folder where the CUR files will be saved.",
+                UseDescriptionForTitle = true
+            };
+            if (folderDialog.ShowDialog(this) != DialogResult.OK) return;
+
+            var outputPaths = new string[previewPaths.Length];
+            var uniqueOutputPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < previewPaths.Length; i++)
+            {
+                outputPaths[i] = Path.Combine(
+                    folderDialog.SelectedPath,
+                    Path.GetFileNameWithoutExtension(previewPaths[i]) + ".cur");
+                if (!uniqueOutputPaths.Add(outputPaths[i]))
+                {
+                    MessageBox.Show(
+                        "The selected PNG files contain duplicate names, so they cannot all be saved in the same folder.",
+                        "[Duplicate file names]",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error);
+                    return;
+                }
+            }
+
+            bool outputExists = Array.Exists(outputPaths, File.Exists);
+            if (outputExists && MessageBox.Show(
+                    "One or more CUR files already exist in the selected folder. Do you want to overwrite them?",
+                    "[Confirm overwrite]",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning) != DialogResult.Yes)
+            {
+                return;
+            }
+
+            int convertedCount = 0;
+            var errors = new List<string>();
+            int hotX = (int)hotXNum.Value;
+            int hotY = (int)hotYNum.Value;
+            for (int i = 0; i < previewPaths.Length; i++)
+            {
+                string inputPath = previewPaths[i];
+                try
+                {
+                    int imageWidth;
+                    int imageHeight;
+                    using (var image = Image.FromFile(inputPath))
+                    {
+                        imageWidth = image.Width;
+                        imageHeight = image.Height;
+                    }
+
+                    if (imageWidth > MaxSize || imageHeight > MaxSize)
+                    {
+                        errors.Add($"{Path.GetFileName(inputPath)}: image exceeds {MaxSize}x{MaxSize}.");
+                        continue;
+                    }
+
+                    if (hotX >= imageWidth || hotY >= imageHeight)
+                    {
+                        errors.Add($"{Path.GetFileName(inputPath)}: hotspot is outside the image bounds.");
+                        continue;
+                    }
+
+                    PngToCurConverter.Convert(inputPath, outputPaths[i], hotX, hotY);
+                    convertedCount++;
+                }
+                catch (Exception ex)
+                {
+                    errors.Add($"{Path.GetFileName(inputPath)}: {ex.Message}");
+                }
+            }
+
+            string resultMessage = $"Converted {convertedCount} of {previewPaths.Length} images.";
+            if (errors.Count > 0)
+            {
+                resultMessage += Environment.NewLine + Environment.NewLine + string.Join(Environment.NewLine, errors);
+            }
+
+            MessageBox.Show(
+                resultMessage,
+                errors.Count == 0 ? "[Success]" : "[Conversion completed with errors]",
+                MessageBoxButtons.OK,
+                errors.Count == 0 ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
         }
 
         private void PreviewBoxMouseClick(object? sender, MouseEventArgs e)
@@ -447,21 +529,6 @@ namespace PNG2CUR
                 (previewBox.ClientSize.Height - height) / 2,
                 width,
                 height);
-        }
-
-        private void SelectImagesForPreview(object? sender, EventArgs e)
-        {
-            using var ofd = new OpenFileDialog
-            {
-                Filter = "PNG Image|*.png",
-                Multiselect = true,
-                Title = "Select PNG images to preview"
-            };
-            if (ofd.ShowDialog(this) != DialogResult.OK) return;
-
-            previewPaths = ofd.FileNames;
-            previewIndex = 0;
-            ShowSelectedImage();
         }
 
         private void PreviousImageClick(object? sender, EventArgs e)
