@@ -4,7 +4,6 @@ using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
-using System.Windows.Shapes;
 using WpfMouseEventArgs = System.Windows.Input.MouseEventArgs;
 using WpfDragEventArgs = System.Windows.DragEventArgs;
 using WpfColor = System.Windows.Media.Color;
@@ -21,7 +20,7 @@ public partial class MainWindow : Window
     private int _canvasHeight = 32;
     private byte[] _pixels = new byte[32 * 32 * 4];
     private DrawingTool _tool = DrawingTool.Brush;
-    private WpfColor _drawColor = WpfColor.FromRgb(0, 0, 0);
+    private WpfColor _drawColor = Colors.Black;
     private readonly WpfColor[] _palette =
     [
         WpfColor.FromRgb(0, 0, 0),
@@ -44,6 +43,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        UpdateCurrentColorDisplay();
         ApplyTheme(LoadDarkTheme());
         NewCanvas();
         ShowPage(LandingPage);
@@ -144,7 +144,19 @@ public partial class MainWindow : Window
     private void ChooseColor_Click(object sender, RoutedEventArgs e)
     {
         _paletteIndex = (_paletteIndex + 1) % _palette.Length;
-        _drawColor = _palette[_paletteIndex];
+        SetDrawColor(_palette[_paletteIndex]);
+    }
+
+    private void SetDrawColor(WpfColor color)
+    {
+        _drawColor = color;
+        UpdateCurrentColorDisplay();
+    }
+
+    private void UpdateCurrentColorDisplay()
+    {
+        CurrentColorOverlay.Fill = new SolidColorBrush(_drawColor);
+        CurrentColorSwatch.ToolTip = $"#{_drawColor.A:X2}{_drawColor.R:X2}{_drawColor.G:X2}{_drawColor.B:X2}";
     }
 
     private void CanvasImage_MouseDown(object sender, MouseButtonEventArgs e)
@@ -162,7 +174,7 @@ public partial class MainWindow : Window
         }
         else if (_tool == DrawingTool.Eyedropper)
         {
-            _drawColor = GetPixel(point);
+            SetDrawColor(GetPixel(point));
             _drawing = false;
         }
         else if (_tool == DrawingTool.Line)
