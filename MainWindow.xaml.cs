@@ -35,6 +35,8 @@ public partial class MainWindow : Window
     private int _hotspotX;
     private int _hotspotY;
     private string _sourceName = "Cursor";
+    private string[] _convertFileNames = [];
+    private int _convertFileIndex;
 
     private static string SettingsFilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -364,11 +366,12 @@ public partial class MainWindow : Window
     {
         var dialog = new Microsoft.Win32.OpenFileDialog
         {
-            Filter = "PNG image(*.png)|*.png"
+            Filter = "PNG image(*.png)|*.png",
+            Multiselect = true
         };
         if (dialog.ShowDialog() == true)
         {
-            await LoadPngAsync(dialog.FileName);
+            await LoadPngFilesAsync(dialog.FileNames);
         }
     }
 
@@ -388,19 +391,30 @@ public partial class MainWindow : Window
         if (e.Data.GetDataPresent(System.Windows.DataFormats.FileDrop))
         {
             var files = (string[])e.Data.GetData(System.Windows.DataFormats.FileDrop);
-            var file = files.FirstOrDefault(path => string.Equals(Path.GetExtension(path), ".png", StringComparison.OrdinalIgnoreCase));
-            if (file != null)
-            {
-                await LoadPngAsync(file);
-            }
-            else
-            {
-                System.Windows.MessageBox.Show("Please choose a PNG image.", "CursorStudio");
-            }
+            await LoadPngFilesAsync(files);
         }
     }
 
-    private async Task LoadPngAsync(string fileName)
+    private async Task LoadPngFilesAsync(string[] fileNames)
+    {
+        var pngFiles = fileNames
+            .Where(path => string.Equals(Path.GetExtension(path), ".png", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        if (pngFiles.Length == 0)
+        {
+            System.Windows.MessageBox.Show("Please choose a PNG image.", "CursorStudio");
+            return;
+        }
+
+        if (await LoadPngAsync(pngFiles[0]))
+        {
+            _convertFileNames = pngFiles;
+            _convertFileIndex = 0;
+            UpdatePreviewIndex();
+        }
+    }
+
+    private async Task<bool> LoadPngAsync(string fileName)
     {
         await Task.Run(() => { });
         try
@@ -410,7 +424,7 @@ public partial class MainWindow : Window
             if (frame.PixelWidth > 256 || frame.PixelHeight > 256)
             {
                 System.Windows.MessageBox.Show("CUR format supports up to 256 × 256 pixels.", "CursorStudio");
-                return;
+                return false;
             }
             var source = new FormatConvertedBitmap(frame, PixelFormats.Bgra32, null, 0);
             _canvasWidth = source.PixelWidth;
@@ -425,12 +439,49 @@ public partial class MainWindow : Window
             OriginalPreview.Source = source;
             ConvertPreview.Source = source;
             ImageSizeText.Text = $"{_canvasWidth} × {_canvasHeight} px";
+            _convertFileIndex = Array.IndexOf(_convertFileNames, fileName);
+            UpdatePreviewIndex();
             ShowPage(ConvertPage);
+            return true;
         }
         catch (Exception ex)
         {
             System.Windows.MessageBox.Show($"Failed to read PNG file: {ex.Message}", "CursorStudio");
+            return false;
         }
+    }
+
+    private async void PreviousPreview_Click(object sender, RoutedEventArgs e)
+    {
+        await ChangePreviewAsync(-1);
+    }
+
+    private async void NextPreview_Click(object sender, RoutedEventArgs e)
+    {
+        await ChangePreviewAsync(1);
+    }
+
+    private async Task ChangePreviewAsync(int offset)
+    {
+        if (_convertFileNames.Length < 2)
+        {
+            return;
+        }
+
+        var previousIndex = _convertFileIndex;
+        _convertFileIndex = (_convertFileIndex + offset + _convertFileNames.Length) % _convertFileNames.Length;
+        if (!await LoadPngAsync(_convertFileNames[_convertFileIndex]))
+        {
+            _convertFileIndex = previousIndex;
+            UpdatePreviewIndex();
+        }
+    }
+
+    private void UpdatePreviewIndex()
+    {
+        PreviewIndexText.Text = _convertFileNames.Length == 0
+            ? "0 / 0"
+            : $"{_convertFileIndex + 1} / {_convertFileNames.Length}";
     }
 
     private void OriginalPreview_MouseDown(object sender, MouseButtonEventArgs e)
@@ -449,6 +500,11 @@ public partial class MainWindow : Window
 
     private async void Export_Click(object sender, RoutedEventArgs e)
     {
+        if (ConvertPage.Visibility == Visibility.Visible && _convertFileNames.Length == 0)
+        {
+            System.Windows.MessageBox.Show("Please import a PNG file.", "CursorStudio");
+            return;
+        }
         if (_pixels.Length == 0)
         {
             System.Windows.MessageBox.Show("Please create a canvas or import a PNG file.", "CursorStudio");
@@ -459,6 +515,12 @@ public partial class MainWindow : Window
             System.Windows.MessageBox.Show($"Hotspot coordinates must be valid: X 0–{_canvasWidth - 1}, Y 0–{_canvasHeight - 1}.", "CursorStudio");
             return;
         }
+        if (ConvertPage.Visibility == Visibility.Visible && _convertFileNames.Length > 1)
+        {
+            await ExportMultiplePngsAsync(hotspotX, hotspotY);
+            return;
+        }
+
         var dialog = new Microsoft.Win32.SaveFileDialog
         {
             Filter = "Windows Cursor (*.cur)|*.cur",
@@ -469,12 +531,72 @@ public partial class MainWindow : Window
             try
             {
                 var png = EncodePng();
-                await File.WriteAllBytesAsync(dialog.FileName, BuildCursorFile(png, hotspotX, hotspotY));
+                await File.WriteAllBytesAsync(dialog.FileName, BuildCursorFile(png, _canvasWidth, _canvasHeight, hotspotX, hotspotY));
             }
             catch (Exception ex)
             {
                 System.Windows.MessageBox.Show($"Failed to export: {ex.Message}", "CursorStudio");
             }
+        }
+    }
+
+    private async Task ExportMultiplePngsAsync(int hotspotX, int hotspotY)
+    {
+        var folderDialog = new Microsoft.Win32.OpenFolderDialog
+        {
+            Title = "Choose a folder for the converted CUR files"
+        };
+        if (folderDialog.ShowDialog(this) != true)
+        {
+            return;
+        }
+
+        try
+        {
+            var outputs = new List<(string Path, byte[] Data)>();
+            foreach (var fileName in _convertFileNames)
+            {
+                var decoder = BitmapDecoder.Create(new Uri(fileName), BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+                var frame = decoder.Frames[0];
+                if (frame.PixelWidth > 256 || frame.PixelHeight > 256)
+                {
+                    throw new InvalidDataException($"{Path.GetFileName(fileName)} exceeds CUR's 256 × 256 pixel limit.");
+                }
+                if (hotspotX >= frame.PixelWidth || hotspotY >= frame.PixelHeight)
+                {
+                    throw new InvalidDataException($"The hotspot is outside {Path.GetFileName(fileName)} ({frame.PixelWidth} × {frame.PixelHeight}).");
+                }
+
+                var source = new FormatConvertedBitmap(frame, PixelFormats.Bgra32, null, 0);
+                var outputPath = Path.Combine(folderDialog.FolderName, Path.GetFileNameWithoutExtension(fileName) + ".cur");
+                outputs.Add((outputPath, BuildCursorFile(EncodePng(source), source.PixelWidth, source.PixelHeight, hotspotX, hotspotY)));
+            }
+
+            var duplicatePath = outputs
+                .GroupBy(output => output.Path, StringComparer.OrdinalIgnoreCase)
+                .FirstOrDefault(group => group.Count() > 1);
+            if (duplicatePath != null)
+            {
+                throw new InvalidDataException($"Multiple PNGs have the same file name: {Path.GetFileName(duplicatePath.Key)}.");
+            }
+
+            var existingFiles = outputs.Where(output => File.Exists(output.Path)).Select(output => output.Path).ToArray();
+            if (existingFiles.Length > 0 && System.Windows.MessageBox.Show(
+                    $"{existingFiles.Length} CUR file(s) already exist in the selected folder. Overwrite them?",
+                    "CursorStudio", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+            {
+                return;
+            }
+
+            foreach (var output in outputs)
+            {
+                await File.WriteAllBytesAsync(output.Path, output.Data);
+            }
+            System.Windows.MessageBox.Show($"Converted {outputs.Count} PNG files.", "CursorStudio");
+        }
+        catch (Exception ex)
+        {
+            System.Windows.MessageBox.Show($"Failed to convert PNG files: {ex.Message}", "CursorStudio");
         }
     }
 
@@ -497,7 +619,11 @@ public partial class MainWindow : Window
 
     private byte[] EncodePng()
     {
-        var bitmap = RenderCanvas();
+        return EncodePng(RenderCanvas());
+    }
+
+    private static byte[] EncodePng(BitmapSource bitmap)
+    {
         using var stream = new MemoryStream();
         var encoder = new PngBitmapEncoder();
         encoder.Frames.Add(BitmapFrame.Create(bitmap));
@@ -505,15 +631,15 @@ public partial class MainWindow : Window
         return stream.ToArray();
     }
 
-    private byte[] BuildCursorFile(byte[] png, int hotspotX, int hotspotY)
+    private static byte[] BuildCursorFile(byte[] png, int width, int height, int hotspotX, int hotspotY)
     {
         using var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream);
         writer.Write((ushort)0);
         writer.Write((ushort)2);
         writer.Write((ushort)1);
-        writer.Write((byte)(_canvasWidth == 256 ? 0 : _canvasWidth));
-        writer.Write((byte)(_canvasHeight == 256 ? 0 : _canvasHeight));
+        writer.Write((byte)(width == 256 ? 0 : width));
+        writer.Write((byte)(height == 256 ? 0 : height));
         writer.Write((byte)0);
         writer.Write((byte)0);
         writer.Write((ushort)hotspotX);
